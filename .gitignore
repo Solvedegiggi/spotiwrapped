@@ -1,3 +1,7 @@
 .vscode
 my_spotify_data
 paint prototypes
+node_modules
+dist
+.vite
+*.local
