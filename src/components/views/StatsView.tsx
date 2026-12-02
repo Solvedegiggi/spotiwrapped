@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Camera, Music2, Search, X } from 'lucide-react';
 import { useI18n } from '../../i18n/useI18n';
-import type { TimeScaleId } from '../../types/app';
 import type { ProcessedData, TrackStats, YearTrackStats } from '../../types/spotify';
 import {
   formatDate,
@@ -16,10 +15,7 @@ import {
 } from '../../utils/format';
 import { Artwork } from '../common/Artwork';
 import { HourlyBarChart } from '../charts/HourlyBarChart';
-import {
-  InteractiveTimelineChart,
-  type TargetTimeValue,
-} from '../charts/InteractiveTimelineChart';
+import { InteractiveTimelineChart } from '../charts/InteractiveTimelineChart';
 import { MonthlyBarChart } from '../charts/MonthlyBarChart';
 
 interface StatsViewProps {
@@ -68,14 +64,8 @@ export function StatsView({
     [data.years]
   );
 
-  // All Songs chart states
-  const [allScale, setAllScale] = useState<TimeScaleId>('all');
-  const [allTargetTime, setAllTargetTime] = useState<TargetTimeValue>(null);
+  // All Songs & Selected Song monthly year filters
   const [allMonthlyYear, setAllMonthlyYear] = useState<string>('all');
-
-  // Selected Song chart states
-  const [songScale, setSongScale] = useState<TimeScaleId>('all');
-  const [songTargetTime, setSongTargetTime] = useState<TargetTimeValue>(null);
   const [songMonthlyYear, setSongMonthlyYear] = useState<string>('all');
 
   // Song Search Dropdown
@@ -93,7 +83,6 @@ export function StatsView({
     } else {
       setSongQuery('');
     }
-    setSongTargetTime(null);
   }, [selectedSongUri, selectedTrack]);
 
   useEffect(() => {
@@ -297,10 +286,6 @@ export function StatsView({
         <InteractiveTimelineChart
           timestamps={data.allStreamTimestamps}
           globalStats={data.global}
-          currentScale={allScale}
-          onScaleChange={setAllScale}
-          targetTimeMs={allTargetTime}
-          onTimeChange={setAllTargetTime}
           titleText={t('statsStreamsOverTime')}
           titleEmoji="📈"
         />
@@ -532,10 +517,6 @@ export function StatsView({
             <InteractiveTimelineChart
               timestamps={selectedTrack.streamTimestamps}
               globalStats={data.global}
-              currentScale={songScale}
-              onScaleChange={setSongScale}
-              targetTimeMs={songTargetTime}
-              onTimeChange={setSongTargetTime}
               titleText={`${t('statsStreamsOverTime')}: ${selectedTrack.trackName}`}
               titleEmoji="📈"
               isSongSpecific

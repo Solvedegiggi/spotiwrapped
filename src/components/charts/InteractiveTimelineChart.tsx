@@ -1,58 +1,68 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { useI18n } from '../../i18n/useI18n';
-import type { TimeScaleId } from '../../types/app';
 import type { GlobalStats } from '../../types/spotify';
 import { formatDate, formatNumber } from '../../utils/format';
 
-interface ScaleConfig {
-  id: TimeScaleId;
-  labelKey:
-    | 'scale1Day'
-    | 'scale1Week'
-    | 'scale2Weeks'
-    | 'scale1Month'
-    | 'scale3Months'
-    | 'scale6Months'
-    | 'scale1Year'
-    | 'scale3Years'
-    | 'scale6Years'
-    | 'scale12Years'
-    | 'scaleAllTime';
-  windowMs: number;
-  stepMs: number | null;
-  numBuckets: number;
+const HOUR_MS = 3600 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const MIN_SPAN_MS = 6 * HOUR_MS;
+const MAIN_CHART_HEIGHT = 176;
+const MINIMAP_HEIGHT = 46;
+
+type GranularityUnit =
+  | '1h'
+  | '3h'
+  | '6h'
+  | '12h'
+  | '1d'
+  | '3d'
+  | '1w'
+  | '2w'
+  | '1mo'
+  | '2mo'
+  | '3mo';
+
+interface GranularitySpec {
+  id: GranularityUnit;
+  stepMs: number;
 }
 
-const TIME_SCALE_CONFIGS: Record<TimeScaleId, ScaleConfig> = {
-  '1d': { id: '1d', labelKey: 'scale1Day', windowMs: 24 * 3600 * 1000, stepMs: 3600 * 1000, numBuckets: 24 },
-  '1w': { id: '1w', labelKey: 'scale1Week', windowMs: 7 * 24 * 3600 * 1000, stepMs: 6 * 3600 * 1000, numBuckets: 28 },
-  '2w': { id: '2w', labelKey: 'scale2Weeks', windowMs: 14 * 24 * 3600 * 1000, stepMs: 12 * 3600 * 1000, numBuckets: 28 },
-  '1m': { id: '1m', labelKey: 'scale1Month', windowMs: 30 * 24 * 3600 * 1000, stepMs: 24 * 3600 * 1000, numBuckets: 30 },
-  '3m': { id: '3m', labelKey: 'scale3Months', windowMs: 90 * 24 * 3600 * 1000, stepMs: 3 * 24 * 3600 * 1000, numBuckets: 30 },
-  '6m': { id: '6m', labelKey: 'scale6Months', windowMs: 26 * 7 * 24 * 3600 * 1000, stepMs: 7 * 24 * 3600 * 1000, numBuckets: 26 },
-  '1y': { id: '1y', labelKey: 'scale1Year', windowMs: 26 * 14 * 24 * 3600 * 1000, stepMs: 14 * 24 * 3600 * 1000, numBuckets: 26 },
-  '3y': { id: '3y', labelKey: 'scale3Years', windowMs: 36 * 30 * 24 * 3600 * 1000, stepMs: 30 * 24 * 3600 * 1000, numBuckets: 36 },
-  '6y': { id: '6y', labelKey: 'scale6Years', windowMs: 36 * 60 * 24 * 3600 * 1000, stepMs: 60 * 24 * 3600 * 1000, numBuckets: 36 },
-  '12y': { id: '12y', labelKey: 'scale12Years', windowMs: 36 * 120 * 24 * 3600 * 1000, stepMs: 120 * 24 * 3600 * 1000, numBuckets: 36 },
-  all: { id: 'all', labelKey: 'scaleAllTime', windowMs: Infinity, stepMs: null, numBuckets: 36 },
-};
+interface ChartBucket {
+  startMs: number;
+  endMs: number;
+  centerMs: number;
+  count: number;
+}
 
-const SCALE_ORDER: TimeScaleId[] = ['1d', '1w', '2w', '1m', '3m', '6m', '1y', '3y', '6y', '12y', 'all'];
+interface ViewRange {
+  start: number;
+  end: number;
+}
 
-function getClosestScaleConfig(spanMs: number): ScaleConfig {
-  const candidates: TimeScaleId[] = ['1d', '1w', '2w', '1m', '3m', '6m', '1y', '3y', '6y', '12y'];
-  let closest = TIME_SCALE_CONFIGS[candidates[0]];
-  let minDiff = Math.abs(spanMs - closest.windowMs);
-
-  for (let i = 1; i < candidates.length; i++) {
-    const cfg = TIME_SCALE_CONFIGS[candidates[i]];
-    const diff = Math.abs(spanMs - cfg.windowMs);
-    if (diff < minDiff) {
-      minDiff = diff;
-      closest = cfg;
-    }
+function lowerBound(arr: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
   }
-  return closest;
+  return lo;
+}
+
+function pickGranularity(spanMs: number): GranularitySpec {
+  if (spanMs <= 3 * DAY_MS) return { id: '1h', stepMs: HOUR_MS };
+  if (spanMs <= 8 * DAY_MS) return { id: '3h', stepMs: 3 * HOUR_MS };
+  if (spanMs <= 18 * DAY_MS) return { id: '6h', stepMs: 6 * HOUR_MS };
+  if (spanMs <= 36 * DAY_MS) return { id: '12h', stepMs: 12 * HOUR_MS };
+  if (spanMs <= 95 * DAY_MS) return { id: '1d', stepMs: DAY_MS };
+  if (spanMs <= 260 * DAY_MS) return { id: '3d', stepMs: 3 * DAY_MS };
+  if (spanMs <= 550 * DAY_MS) return { id: '1w', stepMs: 7 * DAY_MS };
+  if (spanMs <= 1100 * DAY_MS) return { id: '2w', stepMs: 14 * DAY_MS };
+  if (spanMs <= 2200 * DAY_MS) return { id: '1mo', stepMs: 30 * DAY_MS };
+  if (spanMs <= 3600 * DAY_MS) return { id: '2mo', stepMs: 60 * DAY_MS };
+  return { id: '3mo', stepMs: 90 * DAY_MS };
 }
 
 function getNiceCeiling(n: number): number {
@@ -74,49 +84,56 @@ function getNiceCeiling(n: number): number {
   return Math.ceil(nice * mag);
 }
 
-function formatXAxisLabel(scaleId: TimeScaleId, d: Date, monthNames: readonly string[]): string {
-  if (scaleId === '1d') {
-    return `${d.getHours().toString().padStart(2, '0')}:00`;
+function formatXAxisTick(
+  ms: number,
+  stepMs: number,
+  monthNames: readonly string[]
+): string {
+  const d = new Date(ms);
+  if (stepMs < DAY_MS) {
+    return `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1)
+      .toString()
+      .padStart(2, '0')} ${d.getHours().toString().padStart(2, '0')}:00`;
   }
-  if (scaleId === '1w' || scaleId === '2w' || scaleId === '1m' || scaleId === '3m') {
-    return `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}`;
+  if (stepMs <= 7 * DAY_MS) {
+    return `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1)
+      .toString()
+      .padStart(2, '0')}`;
   }
   return `${monthNames[d.getMonth()]} '${d.getFullYear().toString().slice(-2)}`;
 }
 
-function formatTooltipRange(
-  scaleId: TimeScaleId,
-  d: Date,
-  nextD: Date,
+function formatBucketTooltipDate(
+  startMs: number,
+  endMs: number,
+  stepMs: number,
   monthNames: readonly string[]
 ): string {
-  if (scaleId === '1d' || scaleId === '1w') {
-    return `${formatDate(d)} ${d.getHours().toString().padStart(2, '0')}:00 - ${nextD.getHours().toString().padStart(2, '0')}:00`;
+  const d = new Date(startMs);
+  const nextD = new Date(endMs);
+  if (stepMs < DAY_MS) {
+    return `${formatDate(d)} ${d.getHours().toString().padStart(2, '0')}:00 – ${nextD
+      .getHours()
+      .toString()
+      .padStart(2, '0')}:00`;
   }
-  if (scaleId === '2w') {
-    return `${formatDate(d)} ${d.getHours() < 12 ? '00:00 - 12:00' : '12:00 - 24:00'}`;
-  }
-  if (scaleId === '1m') {
+  if (stepMs === DAY_MS) {
     return formatDate(d);
   }
-  if (scaleId === '3m' || scaleId === '6m' || scaleId === '1y') {
+  if (stepMs < 30 * DAY_MS) {
     return `${formatDate(d)} – ${formatDate(nextD)}`;
   }
-  if (scaleId === '3y') {
+  if (stepMs === 30 * DAY_MS) {
     return `${monthNames[d.getMonth()]} ${d.getFullYear()}`;
   }
-  return `${monthNames[d.getMonth()]} ${d.getFullYear()} – ${monthNames[nextD.getMonth()]} ${nextD.getFullYear()}`;
+  return `${monthNames[d.getMonth()]} ${d.getFullYear()} – ${
+    monthNames[nextD.getMonth()]
+  } ${nextD.getFullYear()}`;
 }
-
-export type TargetTimeValue = number | 'START' | null;
 
 interface InteractiveTimelineChartProps {
   timestamps: number[];
   globalStats: GlobalStats;
-  currentScale: TimeScaleId;
-  onScaleChange: (scale: TimeScaleId) => void;
-  targetTimeMs: TargetTimeValue;
-  onTimeChange: (target: TargetTimeValue) => void;
   titleText: string;
   titleEmoji?: string;
   isSongSpecific?: boolean;
@@ -125,468 +142,898 @@ interface InteractiveTimelineChartProps {
 export function InteractiveTimelineChart({
   timestamps,
   globalStats,
-  currentScale,
-  onScaleChange,
-  targetTimeMs,
-  onTimeChange,
   titleText,
   titleEmoji = '📈',
   isSongSpecific = false,
 }: InteractiveTimelineChartProps) {
   const { t } = useI18n();
   const monthNames = t('monthNames');
-  const rawUid = useId().replace(/:/g, '');
-  const clipId = `clip_${rawUid}`;
-  const gradId = `grad_${rawUid}`;
 
-  const stageRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const stageWrapRef = useRef<HTMLDivElement>(null);
+  const mainCanvasRef = useRef<HTMLCanvasElement>(null);
+  const minimapWrapRef = useRef<HTMLDivElement>(null);
+  const minimapCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  const [hoverInfo, setHoverInfo] = useState<{
-    leftPx: number;
-    topPx: number;
-    frac: number;
-    dateLabel: string;
-    count: number;
-  } | null>(null);
+  const [stageWidth, setStageWidth] = useState(800);
+  const [minimapWidth, setMinimapWidth] = useState(800);
 
-  const computed = useMemo(() => {
-    let startMs: number;
-    let endMs: number;
-    let totalSpanMs: number;
-
+  // Full domain boundaries
+  const domain = useMemo(() => {
     if (isSongSpecific && timestamps.length > 0) {
-      startMs = timestamps[0];
+      const start = timestamps[0];
       const globalEnd = globalStats.lastUpdateTs
         ? new Date(globalStats.lastUpdateTs).getTime()
         : timestamps[timestamps.length - 1];
-      endMs = Math.max(globalEnd, timestamps[timestamps.length - 1]);
-      if (endMs <= startMs) endMs = startMs + 24 * 3600 * 1000;
-      totalSpanMs = Math.max(endMs - startMs, 24 * 3600 * 1000);
-    } else {
-      startMs = globalStats.earliestTs
-        ? new Date(globalStats.earliestTs).getTime()
-        : Date.now() - 365 * 24 * 3600 * 1000;
-      endMs = globalStats.lastUpdateTs ? new Date(globalStats.lastUpdateTs).getTime() : Date.now();
-      totalSpanMs = globalStats.totalSpanMs || Math.max(endMs - startMs, 24 * 3600 * 1000);
+      let end = Math.max(globalEnd, timestamps[timestamps.length - 1]);
+      if (end <= start) end = start + DAY_MS;
+      return { start, end, span: Math.max(end - start, DAY_MS) };
     }
+    const start = globalStats.earliestTs
+      ? new Date(globalStats.earliestTs).getTime()
+      : Date.now() - 365 * DAY_MS;
+    const rawEnd = globalStats.lastUpdateTs
+      ? new Date(globalStats.lastUpdateTs).getTime()
+      : Date.now();
+    const span = Math.max(rawEnd - start, DAY_MS);
+    return { start, end: start + span, span };
+  }, [timestamps, globalStats, isSongSpecific]);
 
-    const availableScales = SCALE_ORDER.filter((key) => {
-      if (key === 'all') return true;
-      return TIME_SCALE_CONFIGS[key].windowMs <= totalSpanMs;
-    });
+  const minSpan = Math.min(domain.span, MIN_SPAN_MS);
 
-    const effectiveScale: TimeScaleId = availableScales.includes(currentScale)
-      ? currentScale
-      : 'all';
-
-    const activeConfig =
-      effectiveScale === 'all'
-        ? getClosestScaleConfig(totalSpanMs)
-        : TIME_SCALE_CONFIGS[effectiveScale];
-    const stepMs = activeConfig.stepMs ?? 24 * 3600 * 1000;
-
-    const baseDate = new Date(startMs);
-    if (stepMs < 24 * 3600 * 1000) {
-      baseDate.setMinutes(0, 0, 0);
-    } else {
-      baseDate.setHours(0, 0, 0, 0);
-    }
-    const baseTime = baseDate.getTime();
-
-    const totalBuckets = Math.max(Math.ceil((endMs - baseTime) / stepMs) + 1, 1);
-    const allCounts = new Uint32Array(totalBuckets);
-    let maxCount = 0;
-
-    for (let i = 0; i < timestamps.length; i++) {
-      const b = Math.floor((timestamps[i] - baseTime) / stepMs);
-      if (b >= 0 && b < totalBuckets) {
-        allCounts[b]++;
-        if (allCounts[b] > maxCount) maxCount = allCounts[b];
-      }
-    }
-
-    const visibleBuckets =
-      effectiveScale === 'all'
-        ? totalBuckets
-        : Math.min(activeConfig.numBuckets, totalBuckets);
-    const isScrollable = effectiveScale !== 'all' && totalBuckets > visibleBuckets;
-    const maxViewPos = Math.max(0, totalBuckets - visibleBuckets);
-
-    return {
-      startMs,
-      totalSpanMs,
-      availableScales,
-      effectiveScale,
-      activeConfig,
-      stepMs,
-      baseTime,
-      totalBuckets,
-      allCounts,
-      visibleBuckets,
-      isScrollable,
-      maxViewPos,
-      fixedMax: getNiceCeiling(maxCount),
-    };
-  }, [timestamps, globalStats, currentScale, isSongSpecific]);
-
-  const computeInitialViewPos = useCallback(() => {
-    const { maxViewPos, baseTime, stepMs, visibleBuckets } = computed;
-    if (targetTimeMs === null) return maxViewPos;
-    if (targetTimeMs === 'START') return 0;
-    const targetK = (targetTimeMs - baseTime) / stepMs;
-    return Math.max(0, Math.min(maxViewPos, targetK - visibleBuckets / 2));
-  }, [computed, targetTimeMs]);
-
-  const [viewPos, setViewPos] = useState<number>(computeInitialViewPos);
-
-  useEffect(() => {
-    setViewPos(computeInitialViewPos());
-  }, [computeInitialViewPos]);
-
-  // Sync scrollbar track width & position
-  useEffect(() => {
-    const scroller = scrollRef.current;
-    if (!scroller || !computed.isScrollable) return;
-    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
-    if (maxScroll > 0 && computed.maxViewPos > 0) {
-      scroller.scrollLeft = (viewPos / computed.maxViewPos) * maxScroll;
-    }
-  }, [viewPos, computed.isScrollable, computed.maxViewPos]);
-
-  const notifyPosition = useCallback(
-    (pos: number) => {
-      if (!computed.isScrollable) return;
-      if (computed.maxViewPos <= 0 || pos >= computed.maxViewPos - 0.5) {
-        onTimeChange(null);
-      } else if (pos <= 0.5) {
-        onTimeChange('START');
-      } else {
-        const centerTime =
-          computed.baseTime + (pos + computed.visibleBuckets / 2) * computed.stepMs;
-        onTimeChange(centerTime);
-      }
+  const clampRange = useCallback(
+    (start: number, end: number): ViewRange => {
+      const targetSpan = Math.max(minSpan, Math.min(domain.span, end - start));
+      const clampedStart = Math.max(
+        domain.start,
+        Math.min(domain.end - targetSpan, start)
+      );
+      return { start: clampedStart, end: clampedStart + targetSpan };
     },
-    [computed, onTimeChange]
+    [domain.start, domain.end, domain.span, minSpan]
   );
 
-  // Non-passive wheel panning on stage
+  const [viewRange, setViewRange] = useState<ViewRange>(() => ({
+    start: domain.start,
+    end: domain.end,
+  }));
+
   useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage || !computed.isScrollable) return;
+    setViewRange({ start: domain.start, end: domain.end });
+  }, [domain.start, domain.end, timestamps]);
+
+  // Measure responsive canvas widths
+  useEffect(() => {
+    const stageEl = stageWrapRef.current;
+    const miniEl = minimapWrapRef.current;
+    if (!stageEl && !miniEl) return;
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.round(entry.contentRect.width);
+        if (w <= 0) continue;
+        if (entry.target === stageEl) setStageWidth(w);
+        else if (entry.target === miniEl) setMinimapWidth(w);
+      }
+    });
+    if (stageEl) ro.observe(stageEl);
+    if (miniEl) ro.observe(miniEl);
+    return () => ro.disconnect();
+  }, []);
+
+  // Stationary midnight grid anchor so panning never shifts bucket alignment
+  const gridAnchorMs = useMemo(() => {
+    const d = new Date(domain.start);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }, [domain.start]);
+
+  // Adaptive visible buckets + visible play count via binary search
+  const { granularity, buckets, fixedMax, visiblePlays } = useMemo(() => {
+    const viewSpan = Math.max(1, viewRange.end - viewRange.start);
+    const gran = pickGranularity(viewSpan);
+    const { stepMs } = gran;
+
+    const firstK = Math.floor((viewRange.start - gridAnchorMs) / stepMs);
+    const lastK = Math.floor((viewRange.end - gridAnchorMs) / stepMs);
+    const renderStartK = firstK - 1;
+    const renderEndK = lastK + 1;
+    const bucketCount = Math.max(1, renderEndK - renderStartK + 1);
+
+    const counts = new Uint32Array(bucketCount);
+    const queryStart = gridAnchorMs + renderStartK * stepMs;
+    const queryEnd = gridAnchorMs + (renderEndK + 1) * stepMs;
+
+    let idx = lowerBound(timestamps, queryStart);
+    while (idx < timestamps.length && timestamps[idx] < queryEnd) {
+      const k = Math.floor((timestamps[idx] - gridAnchorMs) / stepMs);
+      const localIdx = k - renderStartK;
+      if (localIdx >= 0 && localIdx < bucketCount) {
+        counts[localIdx]++;
+      }
+      idx++;
+    }
+
+    const list: ChartBucket[] = new Array(bucketCount);
+    let maxVisible = 0;
+    for (let i = 0; i < bucketCount; i++) {
+      const k = renderStartK + i;
+      const startMs = gridAnchorMs + k * stepMs;
+      const count = counts[i];
+      if (k >= firstK && k <= lastK && count > maxVisible) {
+        maxVisible = count;
+      }
+      list[i] = {
+        startMs,
+        endMs: startMs + stepMs,
+        centerMs: startMs + stepMs / 2,
+        count,
+      };
+    }
+
+    const visPlays =
+      lowerBound(timestamps, viewRange.end + 1) - lowerBound(timestamps, viewRange.start);
+
+    return {
+      granularity: gran,
+      buckets: list,
+      fixedMax: getNiceCeiling(maxVisible),
+      visiblePlays: visPlays,
+    };
+  }, [timestamps, viewRange, gridAnchorMs]);
+
+  // Precompute 140-bin overview silhouette for minimap brush
+  const overviewBins = useMemo(() => {
+    const binCount = 140;
+    const bins = new Uint32Array(binCount);
+    const step = domain.span / binCount;
+    for (let i = 0; i < timestamps.length; i++) {
+      const b = Math.min(binCount - 1, Math.max(0, Math.floor((timestamps[i] - domain.start) / step)));
+      bins[b]++;
+    }
+    let max = 1;
+    for (let i = 0; i < binCount; i++) {
+      if (bins[i] > max) max = bins[i];
+    }
+    return { bins, max };
+  }, [timestamps, domain.start, domain.span]);
+
+  // Hover + Box-select state
+  const [hoverClientX, setHoverClientX] = useState<number | null>(null);
+  const [boxSelect, setBoxSelect] = useState<{ startX: number; currentX: number } | null>(null);
+
+  const hoverTarget = useMemo(() => {
+    if (hoverClientX === null || boxSelect || stageWidth <= 0 || buckets.length === 0) {
+      return null;
+    }
+    const frac = Math.max(0, Math.min(1, hoverClientX / stageWidth));
+    const viewSpan = viewRange.end - viewRange.start;
+    const hoverTime = viewRange.start + frac * viewSpan;
+
+    let best = buckets[0];
+    let bestDist = Math.abs(best.centerMs - hoverTime);
+    for (let i = 1; i < buckets.length; i++) {
+      const dist = Math.abs(buckets[i].centerMs - hoverTime);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = buckets[i];
+      }
+    }
+
+    const padTop = 14;
+    const padBottom = 14;
+    const plotH = MAIN_CHART_HEIGHT - padTop - padBottom;
+    const px = ((best.centerMs - viewRange.start) / viewSpan) * stageWidth;
+    const clampedCount = Math.min(best.count, fixedMax);
+    const py = padTop + plotH - (clampedCount / fixedMax) * plotH;
+
+    return {
+      bucket: best,
+      px,
+      py,
+      frac: Math.max(0, Math.min(1, px / stageWidth)),
+    };
+  }, [hoverClientX, boxSelect, stageWidth, buckets, viewRange, fixedMax]);
+
+  // Paint main High-DPI Canvas 2D chart
+  useEffect(() => {
+    const canvas = mainCanvasRef.current;
+    if (!canvas || stageWidth <= 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.round(stageWidth * dpr);
+    const targetH = Math.round(MAIN_CHART_HEIGHT * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, stageWidth, MAIN_CHART_HEIGHT);
+
+    const padTop = 14;
+    const padBottom = 14;
+    const plotH = MAIN_CHART_HEIGHT - padTop - padBottom;
+    const viewSpan = Math.max(1, viewRange.end - viewRange.start);
+
+    // 1. Dashed grid lines matching SpotiWrapped style
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    for (const frac of [0, 0.33, 0.66, 1]) {
+      const gy = padTop + plotH * frac;
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(stageWidth, gy);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (buckets.length === 0) return;
+
+    // 2. Compute plotted points
+    const pts = buckets.map((b) => {
+      const x = ((b.centerMs - viewRange.start) / viewSpan) * stageWidth;
+      const clamped = Math.min(b.count, fixedMax);
+      const y = padTop + plotH - (clamped / fixedMax) * plotH;
+      return { x, y };
+    });
+
+    // 3. Smooth horizontal-tangent spline & area gradient clipped cleanly
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, stageWidth, MAIN_CHART_HEIGHT);
+    ctx.clip();
+
+    const buildSplinePath = () => {
+      ctx.beginPath();
+      if (pts.length === 1) {
+        ctx.moveTo(0, pts[0].y);
+        ctx.lineTo(stageWidth, pts[0].y);
+      } else {
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          const prev = pts[i - 1];
+          const curr = pts[i];
+          const midX = (prev.x + curr.x) / 2;
+          ctx.bezierCurveTo(midX, prev.y, midX, curr.y, curr.x, curr.y);
+        }
+      }
+    };
+
+    // Area fill
+    buildSplinePath();
+    const last = pts[pts.length - 1];
+    const first = pts[0];
+    ctx.lineTo(pts.length === 1 ? stageWidth : last.x, MAIN_CHART_HEIGHT);
+    ctx.lineTo(pts.length === 1 ? 0 : first.x, MAIN_CHART_HEIGHT);
+    ctx.closePath();
+
+    const areaGrad = ctx.createLinearGradient(0, padTop, 0, MAIN_CHART_HEIGHT);
+    areaGrad.addColorStop(0, 'rgba(29, 185, 84, 0.36)');
+    areaGrad.addColorStop(1, 'rgba(29, 185, 84, 0.0)');
+    ctx.fillStyle = areaGrad;
+    ctx.fill();
+
+    // Crisp stroke line
+    buildSplinePath();
+    ctx.strokeStyle = '#1DB954';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // 4. Box-select zoom overlay
+    if (boxSelect) {
+      const left = Math.min(boxSelect.startX, boxSelect.currentX);
+      const width = Math.abs(boxSelect.currentX - boxSelect.startX);
+      ctx.fillStyle = 'rgba(29, 185, 84, 0.16)';
+      ctx.fillRect(left, 0, width, MAIN_CHART_HEIGHT);
+      ctx.strokeStyle = '#1DB954';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(left, 0);
+      ctx.lineTo(left, MAIN_CHART_HEIGHT);
+      ctx.moveTo(left + width, 0);
+      ctx.lineTo(left + width, MAIN_CHART_HEIGHT);
+      ctx.stroke();
+    }
+
+    // 5. Hover crosshair + glowing point
+    if (hoverTarget && hoverTarget.px >= -4 && hoverTarget.px <= stageWidth + 4) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hoverTarget.px, 0);
+      ctx.lineTo(hoverTarget.px, MAIN_CHART_HEIGHT);
+      ctx.stroke();
+
+      ctx.shadowColor = '#1DB954';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#1DB954';
+      ctx.beginPath();
+      ctx.arc(hoverTarget.px, hoverTarget.py, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }, [stageWidth, buckets, viewRange, fixedMax, hoverTarget, boxSelect]);
+
+  // Paint High-DPI Minimap Brush silhouette
+  useEffect(() => {
+    const canvas = minimapCanvasRef.current;
+    if (!canvas || minimapWidth <= 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.round(minimapWidth * dpr);
+    const targetH = Math.round(MINIMAP_HEIGHT * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, minimapWidth, MINIMAP_HEIGHT);
+
+    const { bins, max } = overviewBins;
+    const padTop = 6;
+    const plotH = MINIMAP_HEIGHT - padTop - 2;
+
+    ctx.beginPath();
+    ctx.moveTo(0, MINIMAP_HEIGHT);
+    for (let i = 0; i < bins.length; i++) {
+      const x = (i / (bins.length - 1)) * minimapWidth;
+      const y = padTop + plotH - (bins[i] / max) * plotH;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(minimapWidth, MINIMAP_HEIGHT);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, padTop, 0, MINIMAP_HEIGHT);
+    grad.addColorStop(0, 'rgba(29, 185, 84, 0.32)');
+    grad.addColorStop(1, 'rgba(29, 185, 84, 0.05)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.beginPath();
+    for (let i = 0; i < bins.length; i++) {
+      const x = (i / (bins.length - 1)) * minimapWidth;
+      const y = padTop + plotH - (bins[i] / max) * plotH;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(29, 185, 84, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }, [minimapWidth, overviewBins]);
+
+  // Wheel zoom (cursor-anchored) & trackpad horizontal pan
+  useEffect(() => {
+    const stageEl = stageWrapRef.current;
+    if (!stageEl) return;
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      const stepBuckets =
-        Math.sign(delta) * Math.max(Math.round(computed.visibleBuckets * 0.15), 1);
-      setViewPos((prev) => {
-        const next = Math.max(0, Math.min(computed.maxViewPos, prev + stepBuckets));
-        notifyPosition(next);
-        return next;
+      const rect = stageEl.getBoundingClientRect();
+      if (rect.width <= 0) return;
+
+      const isHorizontalPan = !e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY);
+
+      if (isHorizontalPan) {
+        const deltaMultiplier = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? 200 : 1;
+        const dx = e.deltaX * deltaMultiplier;
+        setViewRange((prev) => {
+          const span = prev.end - prev.start;
+          const shiftMs = (dx / rect.width) * span;
+          return clampRange(prev.start + shiftMs, prev.end + shiftMs);
+        });
+        return;
+      }
+
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const deltaMultiplier = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? 200 : 1;
+      const normDelta = Math.max(-180, Math.min(180, e.deltaY * deltaMultiplier));
+      const factor = Math.exp(normDelta * 0.0024);
+
+      setViewRange((prev) => {
+        const prevSpan = prev.end - prev.start;
+        const cursorTime = prev.start + frac * prevSpan;
+        const newSpan = Math.max(minSpan, Math.min(domain.span, prevSpan * factor));
+        const newStart = cursorTime - frac * newSpan;
+        return clampRange(newStart, newStart + newSpan);
       });
     };
 
-    stage.addEventListener('wheel', handleWheel, { passive: false });
-    return () => stage.removeEventListener('wheel', handleWheel);
-  }, [computed.isScrollable, computed.visibleBuckets, computed.maxViewPos, notifyPosition]);
+    stageEl.addEventListener('wheel', handleWheel, { passive: false });
+    return () => stageEl.removeEventListener('wheel', handleWheel);
+  }, [clampRange, domain.span, minSpan]);
 
-  // Drag-to-pan handling
-  const dragState = useRef<{ active: boolean; startX: number; startPos: number }>({
-    active: false,
-    startX: 0,
-    startPos: 0,
-  });
+  // Pointer drag pan & Shift+drag box-select on main stage
+  const stageInteractionRef = useRef<
+    | { mode: 'pan'; startX: number; startRange: ViewRange }
+    | { mode: 'box'; startX: number }
+    | null
+  >(null);
 
-  useEffect(() => {
-    if (!computed.isScrollable) return;
+  // Two-finger touch pinch-to-zoom state
+  const pinchStateRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startRange: ViewRange;
+    centerFrac: number;
+  }>({ active: false, startDist: 0, startRange: { start: 0, end: 0 }, centerFrac: 0.5 });
 
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!dragState.current.active) return;
-      const dx = e.clientX - dragState.current.startX;
-      const chartW = stageRef.current?.clientWidth || 800;
-      const denom = computed.visibleBuckets > 1 ? computed.visibleBuckets - 1 : 1;
-      const bucketsPerPx = denom / chartW;
-      const next = Math.max(
-        0,
-        Math.min(computed.maxViewPos, dragState.current.startPos - dx * bucketsPerPx)
-      );
-      setViewPos(next);
-      notifyPosition(next);
-    };
+  // Minimap brush interaction state
+  const brushRef = useRef<{
+    mode: 'move' | 'left' | 'right' | 'create';
+    startX: number;
+    startRange: ViewRange;
+  } | null>(null);
 
-    const handleMouseUp = () => {
-      if (dragState.current.active) {
-        dragState.current.active = false;
-      }
-    };
+  const zoomAtCenter = (factor: number) => {
+    setViewRange((prev) => {
+      const span = prev.end - prev.start;
+      const center = (prev.start + prev.end) / 2;
+      const newSpan = Math.max(minSpan, Math.min(domain.span, span * factor));
+      return clampRange(center - newSpan / 2, center + newSpan / 2);
+    });
+  };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [computed.isScrollable, computed.visibleBuckets, computed.maxViewPos, notifyPosition]);
+  const resetZoom = () => {
+    setViewRange({ start: domain.start, end: domain.end });
+  };
 
-  const svgH = 160;
-  const svgW = 800;
-  const padTop = 15;
-  const padBottom = 15;
-  const plotH = svgH - padTop - padBottom;
-
-  const { linePath, areaPath, xLabels } = useMemo(() => {
-    const { totalBuckets, visibleBuckets, allCounts, fixedMax, baseTime, stepMs, activeConfig } =
-      computed;
-    const clampedPos = Math.max(0, Math.min(computed.maxViewPos, viewPos));
-    const spacing = visibleBuckets > 1 ? svgW / (visibleBuckets - 1) : svgW;
-    const startK = Math.max(0, Math.floor(clampedPos) - 1);
-    const endK = Math.min(totalBuckets - 1, Math.ceil(clampedPos + visibleBuckets));
-
-    const pts: Array<{ x: number; y: number }> = [];
-    for (let k = startK; k <= endK; k++) {
-      const x = (k - clampedPos) * spacing;
-      const count = allCounts[k];
-      const clamped = Math.min(count, fixedMax);
-      const y = padTop + plotH - (clamped / fixedMax) * plotH;
-      pts.push({ x, y });
+  const applyPresetSpan = (presetSpanMs: number) => {
+    if (presetSpanMs >= domain.span) {
+      resetZoom();
+      return;
     }
+    setViewRange(clampRange(domain.end - presetSpanMs, domain.end));
+  };
 
-    let d = '';
-    if (pts.length === 1) {
-      d = `M 0 ${pts[0].y} L ${svgW} ${pts[0].y}`;
-    } else if (pts.length > 1) {
-      d = `M ${pts[0].x} ${pts[0].y}`;
-      for (let i = 1; i < pts.length; i++) {
-        const prev = pts[i - 1];
-        const curr = pts[i];
-        const midX = (prev.x + curr.x) / 2;
-        d += ` C ${midX} ${prev.y}, ${midX} ${curr.y}, ${curr.x} ${curr.y}`;
-      }
+  const isFullRange =
+    viewRange.end - viewRange.start >= domain.span - 1000 &&
+    Math.abs(viewRange.start - domain.start) < 1000;
+
+  const canZoomIn = viewRange.end - viewRange.start > minSpan + 1000;
+
+  // Granularity badge label
+  const granularityLabel = useMemo(() => {
+    switch (granularity.id) {
+      case '1h':
+        return t('chartGranularityHour');
+      case '3h':
+        return `3${t('chartGranularityHours')}`;
+      case '6h':
+        return `6${t('chartGranularityHours')}`;
+      case '12h':
+        return `12${t('chartGranularityHours')}`;
+      case '1d':
+        return t('chartGranularityDay');
+      case '3d':
+        return `3${t('chartGranularityDays')}`;
+      case '1w':
+        return t('chartGranularityWeek');
+      case '2w':
+        return t('chartGranularity2Weeks');
+      case '1mo':
+        return t('chartGranularityMonth');
+      case '2mo':
+        return `2 ${t('chartGranularityMonths')}`;
+      case '3mo':
+        return `3 ${t('chartGranularityMonths')}`;
     }
+  }, [granularity.id, t]);
 
-    const area =
-      pts.length > 0
-        ? `${d} L ${pts[pts.length - 1].x} ${svgH} L ${pts[0].x} ${svgH} Z`
-        : '';
+  // 6 evenly spaced X-axis labels across current viewport
+  const xTicks = useMemo(() => {
+    const viewSpan = viewRange.end - viewRange.start;
+    const count = 6;
+    return Array.from({ length: count }, (_, i) => {
+      const frac = i / (count - 1);
+      const ms = viewRange.start + frac * viewSpan;
+      return {
+        pct: frac * 100,
+        label: formatXAxisTick(ms, granularity.stepMs, monthNames),
+      };
+    });
+  }, [viewRange, granularity.stepMs, monthNames]);
 
-    const numLabels = Math.min(6, visibleBuckets);
-    const denom = visibleBuckets > 1 ? visibleBuckets - 1 : 1;
-    const labels: Array<{ pct: number; text: string }> = [];
-    for (let i = 0; i < numLabels; i++) {
-      const frac = numLabels > 1 ? i / (numLabels - 1) : 0.5;
-      const k = Math.round(clampedPos + frac * denom);
-      if (k >= 0 && k < totalBuckets) {
-        labels.push({
-          pct: frac * 100,
-          text: formatXAxisLabel(activeConfig.id, new Date(baseTime + k * stepMs), monthNames),
-        });
-      }
-    }
+  // Quick range pills (adaptive to dataset length)
+  const quickPresets = useMemo(() => {
+    const candidates = [
+      { id: '1w', label: t('scale1Week'), ms: 7 * DAY_MS },
+      { id: '1m', label: t('scale1Month'), ms: 30 * DAY_MS },
+      { id: '6m', label: t('scale6Months'), ms: 180 * DAY_MS },
+      { id: '1y', label: t('scale1Year'), ms: 365 * DAY_MS },
+    ];
+    return candidates.filter((c) => c.ms < domain.span * 0.92);
+  }, [domain.span, t]);
 
-    return { linePath: d, areaPath: area, xLabels: labels };
-  }, [computed, viewPos, plotH, monthNames]);
-
-  const scrollbarWidthStyle = useMemo(() => {
-    if (!computed.isScrollable) return '100%';
-    const ratio = computed.totalBuckets / computed.visibleBuckets;
-    const pct = Math.min(2500, Math.max(160, Math.round(ratio * 100)));
-    return `${pct}%`;
-  }, [computed]);
+  // Minimap selection percentages
+  const brushLeftPct = ((viewRange.start - domain.start) / domain.span) * 100;
+  const brushWidthPct = ((viewRange.end - viewRange.start) / domain.span) * 100;
 
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-white/[0.08] bg-bg-secondary p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="flex items-center gap-2 text-lg font-bold text-white">
-          <span aria-hidden="true">{titleEmoji}</span>
-          <span>{titleText}</span>
-        </h3>
+    <div className="flex flex-col gap-4 rounded-xl border border-white/[0.08] bg-bg-secondary p-5 sm:p-6">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 text-lg font-bold text-white">
+            <span aria-hidden="true">{titleEmoji}</span>
+            <span>{titleText}</span>
+          </h3>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/55 tabular-nums">
+            <span>
+              {formatDate(viewRange.start)} – {formatDate(viewRange.end)}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-white/75">
+              {granularityLabel}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-semibold text-accent">
+              {formatNumber(visiblePlays)} {t('recapPlays')}
+            </span>
+          </div>
+        </div>
 
-        <div className="flex flex-wrap gap-1 rounded-full bg-bg-tertiary p-1">
-          {computed.availableScales.map((scaleKey) => {
-            const cfg = TIME_SCALE_CONFIGS[scaleKey];
-            const active = scaleKey === computed.effectiveScale;
-            return (
+        {/* Quick Jumps & Zoom Controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1 rounded-full bg-bg-tertiary p-1">
+            {quickPresets.map((p) => (
               <button
-                key={scaleKey}
+                key={p.id}
                 type="button"
-                onClick={() => {
-                  if (scaleKey !== computed.effectiveScale) {
-                    onScaleChange(scaleKey);
-                  }
-                }}
-                className={`cursor-pointer rounded-full px-2.5 py-1 text-[0.72rem] font-semibold transition ${
-                  active
-                    ? 'bg-accent font-bold text-bg-primary'
-                    : 'text-white/65 hover:bg-white/[0.06] hover:text-white'
-                }`}
+                onClick={() => applyPresetSpan(p.ms)}
+                className="cursor-pointer rounded-full px-2.5 py-1 text-[0.72rem] font-semibold text-white/70 transition hover:bg-white/[0.08] hover:text-white"
               >
-                {t(cfg.labelKey)}
+                {p.label}
               </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="relative flex h-[195px] items-stretch gap-3">
-        <div className="flex h-[160px] min-w-[44px] flex-col justify-between py-2.5 text-right text-[0.68rem] font-semibold text-white/50 tabular-nums select-none">
-          <span>{formatNumber(computed.fixedMax)}</span>
-          <span>{formatNumber(Math.round(computed.fixedMax * 0.66))}</span>
-          <span>{formatNumber(Math.round(computed.fixedMax * 0.33))}</span>
-          <span>0</span>
-        </div>
-
-        <div
-          ref={stageRef}
-          onMouseDown={(e) => {
-            if (!computed.isScrollable) return;
-            dragState.current = { active: true, startX: e.clientX, startPos: viewPos };
-          }}
-          onClick={(e) => {
-            if (computed.isScrollable || !stageRef.current) return;
-            const rect = stageRef.current.getBoundingClientRect();
-            const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            if (frac >= 0.98) onTimeChange(null);
-            else if (frac <= 0.02) onTimeChange('START');
-            else onTimeChange(computed.startMs + frac * computed.totalSpanMs);
-          }}
-          onMouseMove={(e) => {
-            if (!stageRef.current) return;
-            const rect = stageRef.current.getBoundingClientRect();
-            const mouseX = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
-            const frac = mouseX / rect.width;
-            const denom = computed.visibleBuckets > 1 ? computed.visibleBuckets - 1 : 1;
-            const targetK = Math.max(
-              0,
-              Math.min(computed.totalBuckets - 1, Math.round(viewPos + frac * denom))
-            );
-            const ptPixelX = ((targetK - viewPos) / denom) * rect.width;
-            const count = computed.allCounts[targetK] ?? 0;
-            const clamped = Math.min(count, computed.fixedMax);
-            const ptPixelY = padTop + plotH - (clamped / computed.fixedMax) * plotH;
-            const time = computed.baseTime + targetK * computed.stepMs;
-
-            setHoverInfo({
-              leftPx: ptPixelX,
-              topPx: ptPixelY,
-              frac,
-              dateLabel: formatTooltipRange(
-                computed.activeConfig.id,
-                new Date(time),
-                new Date(time + computed.stepMs),
-                monthNames
-              ),
-              count,
-            });
-          }}
-          onMouseLeave={() => setHoverInfo(null)}
-          style={{ cursor: computed.isScrollable ? 'grab' : 'pointer' }}
-          className="relative h-full min-w-0 flex-1 touch-pan-y select-none"
-        >
-          <svg
-            viewBox={`0 0 ${svgW} ${svgH}`}
-            preserveAspectRatio="none"
-            className="block h-[160px] w-full overflow-visible"
-          >
-            <defs>
-              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#1DB954" stopOpacity="0.4" />
-                <stop offset="100%" stopColor="#1DB954" stopOpacity="0.0" />
-              </linearGradient>
-              <clipPath id={clipId}>
-                <rect x="0" y="0" width={svgW} height={svgH} />
-              </clipPath>
-            </defs>
-            <line x1="0" y1={padTop} x2={svgW} y2={padTop} className="chart-grid-line" />
-            <line
-              x1="0"
-              y1={padTop + plotH * 0.33}
-              x2={svgW}
-              y2={padTop + plotH * 0.33}
-              className="chart-grid-line"
-            />
-            <line
-              x1="0"
-              y1={padTop + plotH * 0.66}
-              x2={svgW}
-              y2={padTop + plotH * 0.66}
-              className="chart-grid-line"
-            />
-            <line
-              x1="0"
-              y1={padTop + plotH}
-              x2={svgW}
-              y2={padTop + plotH}
-              className="chart-grid-line"
-            />
-            <g clipPath={`url(#${clipId})`}>
-              {areaPath && <path d={areaPath} className="chart-area" fill={`url(#${gradId})`} />}
-              {linePath && <path d={linePath} className="chart-line" />}
-            </g>
-          </svg>
-
-          {hoverInfo && (
-            <>
-              <div
-                style={{ left: `${hoverInfo.leftPx}px` }}
-                className="pointer-events-none absolute top-0 bottom-[22px] z-10 w-px bg-white/35"
-              />
-              <div
-                style={{ left: `${hoverInfo.leftPx}px`, top: `${hoverInfo.topPx}px` }}
-                className="pointer-events-none absolute z-11 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-accent shadow-[0_0_10px_#1DB954]"
-              />
-              <div
-                style={{
-                  left: `${hoverInfo.leftPx}px`,
-                  top: `${Math.max(hoverInfo.topPx - 12, 16)}px`,
-                  transform:
-                    hoverInfo.frac < 0.15
-                      ? 'translate(0, -120%)'
-                      : hoverInfo.frac > 0.85
-                        ? 'translate(-100%, -120%)'
-                        : 'translate(-50%, -120%)',
-                }}
-                className="pointer-events-none absolute z-12 rounded-md border border-white/15 bg-bg-tertiary px-2.5 py-1.5 text-xs whitespace-nowrap text-white shadow-lg"
-              >
-                <strong className="text-accent">{hoverInfo.dateLabel}</strong>:{' '}
-                {formatNumber(hoverInfo.count)} {t('recapPlays')}
-              </div>
-            </>
-          )}
-
-          <div className="relative h-6 w-full pt-1.5 text-[0.65rem] font-medium text-white/45 select-none">
-            {xLabels.map((lbl, idx) => (
-              <span
-                key={idx}
-                style={{ left: `${lbl.pct}%`, transform: 'translateX(-50%)' }}
-                className="absolute whitespace-nowrap"
-              >
-                {lbl.text}
-              </span>
             ))}
+            <button
+              type="button"
+              onClick={resetZoom}
+              className={`cursor-pointer rounded-full px-2.5 py-1 text-[0.72rem] font-semibold transition ${
+                isFullRange
+                  ? 'bg-accent font-bold text-bg-primary'
+                  : 'text-white/70 hover:bg-white/[0.08] hover:text-white'
+              }`}
+            >
+              {t('scaleAllTime')}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 rounded-full bg-bg-tertiary p-1">
+            <button
+              type="button"
+              disabled={!canZoomIn}
+              onClick={() => zoomAtCenter(0.55)}
+              title={t('chartZoomIn')}
+              aria-label={t('chartZoomIn')}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/75 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={isFullRange}
+              onClick={() => zoomAtCenter(1.8)}
+              title={t('chartZoomOut')}
+              aria-label={t('chartZoomOut')}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/75 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={isFullRange}
+              onClick={resetZoom}
+              title={t('chartResetZoom')}
+              aria-label={t('chartResetZoom')}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/75 transition hover:bg-white/10 hover:text-accent disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       </div>
 
-      {computed.isScrollable && (
-        <div
-          ref={scrollRef}
-          onScroll={(e) => {
-            if (dragState.current.active) return;
-            const el = e.currentTarget;
-            const maxScroll = el.scrollWidth - el.clientWidth;
-            if (maxScroll > 0 && computed.maxViewPos > 0) {
-              const progress = Math.max(0, Math.min(1, el.scrollLeft / maxScroll));
-              const next = progress * computed.maxViewPos;
-              setViewPos(next);
-              notifyPosition(next);
-            }
-          }}
-          className="mt-1 h-2.5 w-full overflow-x-auto overflow-y-hidden rounded bg-white/[0.04]"
-        >
-          <div style={{ width: scrollbarWidthStyle }} className="h-px" />
+      {/* Main High-DPI Canvas Stage */}
+      <div className="relative flex items-stretch gap-3">
+        <div className="flex h-[176px] min-w-[44px] flex-col justify-between py-2.5 text-right text-[0.68rem] font-semibold text-white/50 tabular-nums select-none">
+          <span>{formatNumber(fixedMax)}</span>
+          <span>{formatNumber(Math.round(fixedMax * 0.66))}</span>
+          <span>{formatNumber(Math.round(fixedMax * 0.33))}</span>
+          <span>0</span>
         </div>
-      )}
+
+        <div className="min-w-0 flex-1">
+          <div
+            ref={stageWrapRef}
+            onDoubleClick={resetZoom}
+            onPointerDown={(e) => {
+              if (e.button !== 0 || pinchStateRef.current.active) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const localX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+              e.currentTarget.setPointerCapture(e.pointerId);
+
+              if (e.shiftKey) {
+                stageInteractionRef.current = { mode: 'box', startX: localX };
+                setBoxSelect({ startX: localX, currentX: localX });
+              } else {
+                stageInteractionRef.current = {
+                  mode: 'pan',
+                  startX: e.clientX,
+                  startRange: viewRange,
+                };
+              }
+            }}
+            onPointerMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const localX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+              const active = stageInteractionRef.current;
+
+              if (active?.mode === 'box') {
+                setBoxSelect({ startX: active.startX, currentX: localX });
+                return;
+              }
+              if (active?.mode === 'pan' && rect.width > 0) {
+                const dx = e.clientX - active.startX;
+                const span = active.startRange.end - active.startRange.start;
+                const shiftMs = (dx / rect.width) * span;
+                setViewRange(
+                  clampRange(active.startRange.start - shiftMs, active.startRange.end - shiftMs)
+                );
+                setHoverClientX(null);
+                return;
+              }
+              setHoverClientX(localX);
+            }}
+            onPointerUp={(e) => {
+              const active = stageInteractionRef.current;
+              if (active?.mode === 'box') {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const endX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                const leftPx = Math.min(active.startX, endX);
+                const rightPx = Math.max(active.startX, endX);
+                if (rightPx - leftPx >= 10 && rect.width > 0) {
+                  const span = viewRange.end - viewRange.start;
+                  const t1 = viewRange.start + (leftPx / rect.width) * span;
+                  const t2 = viewRange.start + (rightPx / rect.width) * span;
+                  setViewRange(clampRange(t1, t2));
+                }
+                setBoxSelect(null);
+              }
+              stageInteractionRef.current = null;
+            }}
+            onPointerCancel={() => {
+              stageInteractionRef.current = null;
+              setBoxSelect(null);
+            }}
+            onPointerLeave={() => {
+              if (!stageInteractionRef.current) setHoverClientX(null);
+            }}
+            onTouchStart={(e) => {
+              if (e.touches.length === 2) {
+                stageInteractionRef.current = null;
+                setBoxSelect(null);
+                const t0 = e.touches[0];
+                const t1 = e.touches[1];
+                const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+                const rect = e.currentTarget.getBoundingClientRect();
+                const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+                pinchStateRef.current = {
+                  active: true,
+                  startDist: Math.max(1, dist),
+                  startRange: viewRange,
+                  centerFrac: rect.width > 0 ? Math.max(0, Math.min(1, midX / rect.width)) : 0.5,
+                };
+              }
+            }}
+            onTouchMove={(e) => {
+              if (e.touches.length === 2 && pinchStateRef.current.active) {
+                const t0 = e.touches[0];
+                const t1 = e.touches[1];
+                const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+                const ratio = pinchStateRef.current.startDist / Math.max(1, dist);
+                const { startRange, centerFrac } = pinchStateRef.current;
+                const prevSpan = startRange.end - startRange.start;
+                const anchorTime = startRange.start + centerFrac * prevSpan;
+                const newSpan = Math.max(minSpan, Math.min(domain.span, prevSpan * ratio));
+                setViewRange(clampRange(anchorTime - centerFrac * newSpan, anchorTime + (1 - centerFrac) * newSpan));
+              }
+            }}
+            onTouchEnd={(e) => {
+              if (e.touches.length < 2) {
+                pinchStateRef.current.active = false;
+              }
+            }}
+            style={{
+              height: `${MAIN_CHART_HEIGHT}px`,
+              cursor: boxSelect ? 'crosshair' : isFullRange ? 'crosshair' : 'grab',
+            }}
+            className="relative w-full touch-none select-none"
+          >
+            <canvas ref={mainCanvasRef} className="block h-full w-full" />
+
+            {hoverTarget && (
+              <div
+                style={{
+                  left: `${hoverTarget.px}px`,
+                  top: `${Math.max(hoverTarget.py - 12, 16)}px`,
+                  transform:
+                    hoverTarget.frac < 0.16
+                      ? 'translate(0, -120%)'
+                      : hoverTarget.frac > 0.84
+                        ? 'translate(-100%, -120%)'
+                        : 'translate(-50%, -120%)',
+                }}
+                className="pointer-events-none absolute z-20 rounded-md border border-white/15 bg-bg-tertiary px-2.5 py-1.5 text-xs whitespace-nowrap text-white shadow-lg"
+              >
+                <strong className="text-accent">
+                  {formatBucketTooltipDate(
+                    hoverTarget.bucket.startMs,
+                    hoverTarget.bucket.endMs,
+                    granularity.stepMs,
+                    monthNames
+                  )}
+                </strong>
+                : {formatNumber(hoverTarget.bucket.count)} {t('recapPlays')}
+              </div>
+            )}
+          </div>
+
+          {/* X-Axis Labels */}
+          <div className="relative h-6 w-full pt-1.5 text-[0.65rem] font-medium text-white/45 select-none">
+            {xTicks.map((tick, idx) => {
+              const transform =
+                idx === 0
+                  ? 'translateX(0%)'
+                  : idx === xTicks.length - 1
+                    ? 'translateX(-100%)'
+                    : 'translateX(-50%)';
+              return (
+                <span
+                  key={idx}
+                  style={{ left: `${tick.pct}%`, transform }}
+                  className="absolute whitespace-nowrap tabular-nums"
+                >
+                  {tick.label}
+                </span>
+              );
+            })}
+          </div>
+
+          {/* Interactive Overview Minimap Brush */}
+          <div
+            ref={minimapWrapRef}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              const target = e.target as HTMLElement;
+              const role = target.dataset.brushRole as 'move' | 'left' | 'right' | undefined;
+              e.currentTarget.setPointerCapture(e.pointerId);
+
+              if (role === 'left' || role === 'right' || role === 'move') {
+                brushRef.current = {
+                  mode: role,
+                  startX: e.clientX,
+                  startRange: viewRange,
+                };
+              } else {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                const clickedMs = domain.start + frac * domain.span;
+                brushRef.current = {
+                  mode: 'create',
+                  startX: e.clientX,
+                  startRange: { start: clickedMs, end: clickedMs },
+                };
+              }
+            }}
+            onPointerMove={(e) => {
+              const active = brushRef.current;
+              if (!active) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0) return;
+
+              const dx = e.clientX - active.startX;
+              const deltaMs = (dx / rect.width) * domain.span;
+
+              if (active.mode === 'move') {
+                setViewRange(
+                  clampRange(active.startRange.start + deltaMs, active.startRange.end + deltaMs)
+                );
+              } else if (active.mode === 'left') {
+                const newStart = Math.max(
+                  domain.start,
+                  Math.min(active.startRange.end - minSpan, active.startRange.start + deltaMs)
+                );
+                setViewRange({ start: newStart, end: active.startRange.end });
+              } else if (active.mode === 'right') {
+                const newEnd = Math.min(
+                  domain.end,
+                  Math.max(active.startRange.start + minSpan, active.startRange.end + deltaMs)
+                );
+                setViewRange({ start: active.startRange.start, end: newEnd });
+              } else if (active.mode === 'create' && Math.abs(dx) >= 4) {
+                const currFrac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                const currMs = domain.start + currFrac * domain.span;
+                const a = Math.min(active.startRange.start, currMs);
+                const b = Math.max(active.startRange.start, currMs);
+                if (b - a >= minSpan) {
+                  setViewRange(clampRange(a, b));
+                } else {
+                  setViewRange(clampRange(a, a + minSpan));
+                }
+              }
+            }}
+            onPointerUp={(e) => {
+              const active = brushRef.current;
+              if (active?.mode === 'create' && Math.abs(e.clientX - active.startX) < 4) {
+                const span = viewRange.end - viewRange.start;
+                if (span < domain.span - 1000) {
+                  setViewRange(
+                    clampRange(active.startRange.start - span / 2, active.startRange.start + span / 2)
+                  );
+                }
+              }
+              brushRef.current = null;
+            }}
+            onPointerCancel={() => {
+              brushRef.current = null;
+            }}
+            style={{ height: `${MINIMAP_HEIGHT}px` }}
+            className="relative mt-2 w-full cursor-crosshair overflow-hidden rounded-lg border border-white/[0.08] bg-bg-primary/60 select-none touch-none"
+          >
+            <canvas ref={minimapCanvasRef} className="block h-full w-full pointer-events-none" />
+
+            {/* Dimmed outside regions */}
+            <div
+              style={{ width: `${Math.max(0, brushLeftPct)}%` }}
+              className="pointer-events-none absolute inset-y-0 left-0 bg-black/55"
+            />
+            <div
+              style={{ left: `${Math.min(100, brushLeftPct + brushWidthPct)}%` }}
+              className="pointer-events-none absolute inset-y-0 right-0 bg-black/55"
+            />
+
+            {/* Draggable Brush Window + Handles */}
+            <div
+              data-brush-role="move"
+              style={{
+                left: `${brushLeftPct}%`,
+                width: `${Math.max(1.5, brushWidthPct)}%`,
+              }}
+              className="absolute inset-y-0 cursor-grab border-y border-accent/70 bg-accent/[0.11] active:cursor-grabbing"
+            >
+              <div
+                data-brush-role="left"
+                className="absolute inset-y-0 -left-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+              >
+                <div className="pointer-events-none h-5 w-1 rounded-full bg-accent shadow-[0_0_6px_rgba(29,185,84,0.8)]" />
+              </div>
+              <div
+                data-brush-role="right"
+                className="absolute inset-y-0 -right-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+              >
+                <div className="pointer-events-none h-5 w-1 rounded-full bg-accent shadow-[0_0_6px_rgba(29,185,84,0.8)]" />
+              </div>
+            </div>
+          </div>
+
+          <p className="mt-2 text-center text-[0.68rem] text-white/40 select-none">
+            {t('chartInteractionHint')}
+          </p>
+        </div>
+      </div>
     </div>
   );
 }
